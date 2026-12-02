@@ -64,3 +64,21 @@
 - 浏览器 E2E（隔离实例 18083→真实浏览器）：登录→主页新 KPI→模板创建(表单模态)→发布 v1→协作编辑（中文+emoji）→双标签实时收敛（"已同步"持久化确认）→转报告（模板版本固定+变量实例化）→编辑→提交审阅→批准→下载 Word（真实浏览器下载事件 + 服务端产物结构校验 13/13）→缺依赖明确报错→重连恢复
 - Word 样例：docs/samples/collaborative-writing/{word-sample-short,word-sample-comprehensive}.docx（pandoc 3.6.3，综合样例结构校验 13/13：多级标题/表格/嵌套列表/长IOC/哈希/代码/受控图片/来源）
 - Agent 冒烟：scripts/agent_demo.py 对真实实例跑通（读取→建议 200→受控修改 rev+1→client_id 幂等）
+
+## THN RSS「异常·24h 0条」诊断闭环（2026-12-02）
+
+**双因素叠加，均已定位**：
+
+1. **显示层**：生产进程为 11-23 旧代码（round3 前），`/api/stats → _sources_health → get_kv` 抛
+   `sqlite3.InterfaceError`（共享单连接跨线程，service.log 18 次）→ 健康面板算不出状态显示"异常"。
+   **修复**：重启到 e474583（round5 逐线程连接）——重启后 InterfaceError = 0（_run_8083.log/err.log 均 0）。
+
+2. **抓取层**：`rss_diag_1` 证实 11-16 起 32 轮连续失败——直连 feedburner TCP 超时（error_class=timeout,
+   http_status=0, via_proxy=false）；round2 F-05 默认直连策略与部署环境冲突（Google 域需代理）。
+   **处置**：runtime.json 配 `rss.proxy=socks5://127.0.0.1:10808` + `outbound.trusted_proxy=true`（受控出口声明）
+   + 重启。fetch_now 实测：`via_proxy=true`，新错误 `SSLError/tls`——**代理节点本身出问题**（对照实验：
+   同一代理下 github/nitter/google 全部 TLS 握手失败，curl schannel 同样失败）。
+
+**结论**：系统侧（连接模型+代理配置+出站声明）全部就绪；剩余是用户代理节点的可用性问题——
+节点恢复后（curl -x socks5h://127.0.0.1:10808 https://www.google.com/generate_204 返回 204）
+在页面点「立即抓取此源」即愈，rss_diag_1 将记录 ok_at/http_status/parsed。
